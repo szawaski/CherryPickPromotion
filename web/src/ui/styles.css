@@ -45,6 +45,10 @@ html, body {
     align-items: center;
 }
 
+.cpp-toolbar-count {
+    margin-left: auto;
+}
+
 .cpp-bar label, .cpp-title {
     display: flex;
     flex-direction: column;

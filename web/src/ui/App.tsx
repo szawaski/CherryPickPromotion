@@ -355,6 +355,13 @@ export function App({ client }: Props) {
     const missingCount = new Set([...missing.values()].flatMap(d => d.map(x => x.key))).size;
     const title = customTitle ?? (plan ? defaultTitle(plan, selected, linkedTitle) : "");
     const selectable = visibleItems.filter(i => i.hasPendingCommits);
+    // The list's totals, counted like the selection's: commits still to cherry-pick, and the items' work items.
+    const visibleKeys = new Set(visibleItems.map(i => i.key));
+    const listed = {
+        items: visibleItems.length,
+        commits: plan ? selectCommits(plan, visibleKeys).length : 0,
+        workItems: plan ? selectWorkItemIds(plan, visibleKeys).length : 0
+    };
     const allSelected = selectable.length > 0 && selectable.every(i => selected.has(i.key));
 
     const groups = groupByWorkItems && missingWorkItems.length === 0 ? groupByWorkItem(visibleItems, workItems) : undefined;
@@ -608,6 +615,9 @@ export function App({ client }: Props) {
                             <input type="checkbox" checked={groupByWorkItems} disabled={busy} onChange={() => changeGrouping(!groupByWorkItems)} />
                             Group by work item
                         </label>
+                        <span className="cpp-meta cpp-toolbar-count" title="What the list holds now, counted the way the selection is at the bottom">
+                            {listed.items} {listed.items === 1 ? "item" : "items"} · {listed.commits} {listed.commits === 1 ? "commit" : "commits"} · {listed.workItems} {listed.workItems === 1 ? "work item" : "work items"}
+                        </span>
                     </section>
 
                     {query.length > 0 && visibleItems.length === 0 && (

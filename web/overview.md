@@ -16,6 +16,7 @@ Enter a **Work item** ID to link it to the pull request as well and title the pu
 - Items in an open pull request into the target show **✓ in !N** and can't be selected.
 - Open pull requests into the source are shown but can't be selected.
 - Merge commits are skipped; their commits are listed instead.
+- A commit with an `Original-Commit: <id>` trailer is matched to pull requests by that id instead of its own.
 - A selected item that changes a file an unselected earlier item changed first shows **needs !N**; it was written on top of that change and likely conflicts without it. Select the tag to add those items, or **Add N needed items** at the bottom to add everything the selection needs. The same file is enough, even if different lines changed.
 
 ## Group by work item

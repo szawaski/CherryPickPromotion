@@ -68,14 +68,22 @@ export async function analyzePromotion(client: AdoClient, repository: GitReposit
     if (missingParents.length > 0) {
         progress(`Loading parents for ${missingParents.length} commits…`);
         await forEachParallel(missingParents, async commit => {
-            commit.parents = (await client.getCommit(repository.id, commit.commitId)).parents ?? [];
+            const full = await client.getCommit(repository.id, commit.commitId);
+            commit.parents = full.parents ?? [];
+            // The full message, which later steps would otherwise read again.
+            if (full.comment) {
+                commit.comment = full.comment;
+                commit.commentTruncated = false;
+            }
         });
     }
+
+    const originals = await findOriginalCommits(client, repository, [sourceOnly, targetOnly], progress);
 
     progress(`Finding pull requests for ${sourceOnly.length} commits…`);
     const matches = sourceOnly.length === 0
         ? { byMergeCommit: new Map(), byCommit: new Map() }
-        : await client.queryPullRequestsByCommits(repository.id, sourceOnly.map(c => c.commitId));
+        : await queryPullRequests(client, repository, sourceOnly, originals);
 
     progress("Finding earlier promotions and open pull requests…");
     const generatedPrefix = fullBranchName(generatedBranchPrefix(targetBranch));
@@ -96,7 +104,7 @@ export async function analyzePromotion(client: AdoClient, repository: GitReposit
         promotions.push({ pullRequest, commits: await client.getPullRequestCommits(repository.id, pullRequest.pullRequestId) });
     });
 
-    const plan = buildPlan(sourceBranch, targetBranch, sourceOnly, targetOnly, matches, promotions, activeIntoSource);
+    const plan = buildPlan(sourceBranch, targetBranch, sourceOnly, targetOnly, matches, promotions, activeIntoSource, originals);
     plan.openSyncPullRequest = activeIntoTarget.find(isSync);
     await matchReferencesOnTarget(client, repository, plan, targetOnly, progress);
     await matchMessageOnTarget(client, repository, plan, targetOnly, progress);
@@ -112,10 +120,95 @@ export async function analyzePromotion(client: AdoClient, repository: GitReposit
     return plan;
 }
 
-/** Remembers which pull requests a commit's message names; commits don't change, so entries never go stale. */
-export interface ReferenceCache {
-    get(commitId: string): number[] | undefined;
-    set(commitId: string, pullRequestIds: number[]): void;
+/** Remembers something read from a commit's full message; commits don't change, so entries never go stale. */
+export interface CommitCache<T> {
+    get(commitId: string): T | undefined;
+    set(commitId: string, value: T): void;
+}
+
+/** Remembers which pull requests a commit's message names. */
+export type ReferenceCache = CommitCache<number[]>;
+
+/** Remembers a commit's Original-Commit trailer, "" for none. */
+export type OriginalCommitCache = CommitCache<string>;
+
+/** The id in a commit message's "Original-Commit: <id>" trailer, lowercase; the last one when there are several. */
+export function originalCommit(message: string): string | undefined {
+    const found = [...message.matchAll(/^[ \t]*Original-Commit:[ \t]*([0-9a-f]{40})[ \t]*$/gim)];
+    return found.length > 0 ? found[found.length - 1][1].toLowerCase() : undefined;
+}
+
+/**
+ * The commit each one was made from, by commit id, from an "Original-Commit: <id>" trailer in its message, as a commit
+ * copied from another or given a new id can carry. Pull requests keep the commit ids they were made with, so looking
+ * them up needs the original ids.
+ *
+ * Azure DevOps lists commits with only the first line of a multi-line message, which loses the trailer, so those are
+ * read in full, once per commit thanks to the cache. A message read in full replaces the cut one on the commit, so later
+ * steps don't read it again. Most repositories have no trailers, and reading every message would be
+ * a request per commit for nothing, so unless some commit already shows one, the oldest commit on each branch is read
+ * first and the rest only when one of those has a trailer.
+ *
+ * @param branches the commits on each side, newest first, as Azure DevOps lists them
+ */
+export async function findOriginalCommits(
+    client: AdoClient,
+    repository: GitRepository,
+    branches: GitCommitRef[][],
+    progress: Progress,
+    cache: OriginalCommitCache = browserCache("cherryPickPromotion.originalCommits")
+): Promise<Map<string, string>> {
+    const originals = new Map<string, string>();
+    const unread: GitCommitRef[] = [];
+    for (const commit of branches.flat()) {
+        let original = originalCommit(commit.comment);
+        if (!original && commit.commentTruncated) {
+            const cached = cache.get(commit.commitId);
+            if (cached === undefined) {
+                unread.push(commit);
+                continue;
+            }
+            original = cached || undefined;
+        }
+        if (original) originals.set(commit.commitId, original);
+    }
+    const read = async (commit: GitCommitRef) => {
+        try {
+            const comment = (await client.getCommit(repository.id, commit.commitId)).comment;
+            const original = originalCommit(comment);
+            cache.set(commit.commitId, original ?? "");
+            if (original) originals.set(commit.commitId, original);
+            commit.comment = comment;
+            commit.commentTruncated = false;
+        } catch {
+            // read again next time; until then its pull request isn't found
+        }
+    };
+
+    let rest = unread;
+    if (originals.size === 0) {
+        const oldest = new Set(branches.map(b => b[b.length - 1]).filter(c => c && unread.includes(c)));
+        if (oldest.size === 0) return originals;
+        progress("Checking commits for Original-Commit trailers…");
+        await forEachParallel([...oldest], read);
+        if (originals.size === 0) return originals;
+        rest = unread.filter(c => !oldest.has(c));
+    }
+    if (rest.length === 0) return originals;
+
+    progress(`Reading ${rest.length} commit messages for Original-Commit trailers…`);
+    await forEachParallel(rest, read);
+    return originals;
+}
+
+/** The pull requests holding each commit, by its current id, looked up by its original id where it has one. */
+export async function queryPullRequests(client: AdoClient, repository: GitRepository, commits: GitCommitRef[], originals: ReadonlyMap<string, string>): Promise<PullRequestMatches> {
+    const lookupId = (commit: GitCommitRef) => originals.get(commit.commitId) ?? commit.commitId;
+    const matches = await client.queryPullRequestsByCommits(repository.id, commits.map(lookupId));
+    if (originals.size === 0) return matches;
+    const current = new Map(commits.map(c => [lookupId(c), c.commitId]));
+    const rekey = (byId: Map<string, GitPullRequest[]>) => new Map([...byId].map(([id, pullRequests]) => [current.get(id) ?? id, pullRequests]));
+    return { byMergeCommit: rekey(matches.byMergeCommit), byCommit: rekey(matches.byCommit) };
 }
 
 /**
@@ -130,7 +223,7 @@ export async function matchReferencesOnTarget(
     plan: PromotionPlan,
     targetOnly: GitCommitRef[],
     progress: Progress,
-    cache: ReferenceCache = browserReferenceCache()
+    cache: ReferenceCache = browserCache("cherryPickPromotion.commitReferences")
 ): Promise<void> {
     const pending = plan.items.filter(i => i.pullRequest && i.hasPendingCommits);
     if (pending.length === 0 || targetOnly.length === 0) return;
@@ -181,10 +274,9 @@ export function referencedPullRequests(message: string): number[] {
     return [...ids];
 }
 
-/** A ReferenceCache in the browser's local storage, or in memory where there is none. */
-function browserReferenceCache(): ReferenceCache {
-    const key = "cherryPickPromotion.commitReferences";
-    let entries: Record<string, number[]> = {};
+/** A CommitCache in the browser's local storage under the key, or in memory where there is none. */
+function browserCache<T>(key: string): CommitCache<T> {
+    let entries: Record<string, T> = {};
     let storage: Storage | undefined;
     try {
         storage = globalThis.localStorage;
@@ -195,8 +287,8 @@ function browserReferenceCache(): ReferenceCache {
     let saving: ReturnType<typeof setTimeout> | undefined;
     return {
         get: commitId => entries[commitId],
-        set: (commitId, ids) => {
-            entries[commitId] = ids;
+        set: (commitId, value) => {
+            entries[commitId] = value;
             // Written once the burst of lookups is over, not once per commit.
             saving ??= setTimeout(() => {
                 saving = undefined;
@@ -407,7 +499,8 @@ export function buildPlan(
     targetOnly: GitCommitRef[],
     matches: PullRequestMatches,
     promotions: Promotion[] = [],
-    openPullRequests: GitPullRequest[] = []
+    openPullRequests: GitPullRequest[] = [],
+    originals: ReadonlyMap<string, string> = new Map()
 ): PromotionPlan {
     const equivalents = new Map(targetOnly.map(c => [equivalenceKey(c), c.commitId]));
     const sourceRef = fullBranchName(sourceBranch);
@@ -416,8 +509,9 @@ export function buildPlan(
     const openPromotions = new Map<string, number>();
 
     // A completed pull request counts only while its merge is still on the target: resetting or force-pushing the
-    // target drops it, and the pull request still says completed.
-    const onTarget = new Set(targetOnly.map(c => c.commitId));
+    // target drops it, and the pull request still says completed. When the merge on the target carries an
+    // Original-Commit trailer, the pull request may name that original id instead.
+    const onTarget = new Set(targetOnly.flatMap(c => [c.commitId, originals.get(c.commitId) ?? c.commitId]));
     const stillMerged = (pr: GitPullRequest) => !pr.lastMergeCommit || onTarget.has(pr.lastMergeCommit.commitId);
 
     // Completed promotions go last so they win over open ones holding the same change.
