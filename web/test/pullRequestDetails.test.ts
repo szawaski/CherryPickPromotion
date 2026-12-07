@@ -31,9 +31,12 @@ describe("defaultTitle", () => {
         expect(defaultTitle(prefixOnly, new Set(prefixOnly.items.map(i => i.key)))).toBe("[main] #5 #55 Fix it");
     });
 
-    it("uses the linked work item when there is one", () => {
-        expect(defaultTitle(plan, all, { id: 12, title: " Release 2.3 " })).toBe("[main] #12 Release 2.3");
+    it("uses the linked work item when there is one, then the selection's tags if they fit", () => {
+        expect(defaultTitle(plan, all, { id: 12, title: " Release 2.3 " })).toBe("[main] #12 Release 2.3 #5");
+        expect(defaultTitle(plan, all, { id: 5, title: "Release 2.3" })).toBe("[main] #5 Release 2.3");
         expect(defaultTitle(plan, all, { id: 12, title: "  " })).toBe("[main] #5");
+        const almostFull = "x".repeat(400 - "[main] #12 ".length);
+        expect(defaultTitle(plan, all, { id: 12, title: almostFull })).toBe(`[main] #12 ${almostFull}`);
     });
 
     it("names items without work items by their pull request or commit", () => {

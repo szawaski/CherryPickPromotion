@@ -631,27 +631,34 @@ export function selectWorkItemIds(plan: PromotionPlan, selectedKeys: ReadonlySet
 }
 
 /**
- * "[target] " followed by: the linked work item's number and title when there is one; else the one item's title, with
- * its work items in front unless the title already names them; else every selected work item's number, then the pull
- * request or commit of each item without one.
+ * "[target] " followed by: the linked work item's number and title when there is one, then the selection's tags (as
+ * below, less the linked work item) if they all fit; else the one item's title, with its work items in front unless the
+ * title already names them; else every selected work item's number, then the pull request or commit of each item
+ * without one.
  */
 export function defaultTitle(plan: PromotionPlan, selectedKeys: ReadonlySet<string>, workItem?: { id: number; title: string }): string {
     const prefix = `[${plan.targetBranch}]`;
     const tag = (ids: number[]) => ids.map(id => `#${id}`).join(" ");
     let title: string;
     const items = plan.items.filter(i => selectedKeys.has(i.key) && i.hasPendingCommits);
+    // An item without work items is named by its pull request, or its commit when it has none.
+    const selectionTags = (exclude?: number) => {
+        const ids = items.reduce<number[]>((all, i) => mergeIds(all, i.workItemIds), []).filter(id => id !== exclude).sort((a, b) => a - b);
+        const unlinked = items.filter(i => i.workItemIds.length === 0).map(i => (i.pullRequest ? `!${i.pullRequest.pullRequestId}` : i.commits[0].commit.commitId.substring(0, 8)));
+        return [tag(ids), ...unlinked].filter(Boolean).join(" ");
+    };
     if (workItem?.title.trim()) {
         title = `${tag([workItem.id])} ${workItem.title.trim()}`;
+        const tags = selectionTags(workItem.id);
+        const withTags = `${prefix} ${title} ${tags}`;
+        if (tags && withTags.length <= maxTitleLength) return withTags;
     } else if (items.length === 1) {
         const item = items[0];
         const itemTitle = (item.pullRequest ? item.pullRequest.title : firstLine(item.commits[0].commit.comment)).trim();
         const unnamed = [...item.workItemIds].sort((a, b) => a - b).filter(id => !new RegExp(`#${id}(?!\\d)`).test(itemTitle));
         title = unnamed.length > 0 ? `${tag(unnamed)} ${itemTitle}` : itemTitle;
     } else {
-        // An item without work items is named by its pull request, or its commit when it has none.
-        const ids = items.reduce<number[]>((all, i) => mergeIds(all, i.workItemIds), []).sort((a, b) => a - b);
-        const unlinked = items.filter(i => i.workItemIds.length === 0).map(i => (i.pullRequest ? `!${i.pullRequest.pullRequestId}` : i.commits[0].commit.commitId.substring(0, 8)));
-        title = [tag(ids), ...unlinked].filter(Boolean).join(" ");
+        title = selectionTags();
     }
     return shorten(`${prefix} ${title}`, maxTitleLength);
 }
