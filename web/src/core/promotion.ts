@@ -958,6 +958,16 @@ export async function setAutoComplete(client: AdoClient, repository: GitReposito
 }
 
 /**
+ * Approves a pull request this tool created as its creator. Whether the vote counts toward the reviewer policy is up to
+ * the branch's "Allow requestors to approve their own changes" setting.
+ */
+export async function approveOwnPullRequest(client: AdoClient, repository: GitRepository, pullRequest: GitPullRequest): Promise<void> {
+    const userId = pullRequest.createdBy.id;
+    if (!userId) throw new Error("Azure DevOps didn't say who created the pull request.");
+    await client.approvePullRequest(repository.id, pullRequest.pullRequestId, userId);
+}
+
+/**
  * Merges a conflicting commit onto a branch, asks for the conflicts to be resolved and pushes the result as a new branch
  * holding one commit with the original author, date and message. Returns that branch, or undefined if it was skipped.
  */

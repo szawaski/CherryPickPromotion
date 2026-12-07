@@ -6,6 +6,7 @@ import {
     createPromotionPullRequest,
     createSyncPullRequest,
     setAutoComplete,
+    approveOwnPullRequest,
     findSyncPoint,
     defaultTitle,
     firstLine,
@@ -167,15 +168,26 @@ export function App({ client }: Props) {
         saveSettings(storageKey, { ...loadSettings(storageKey), autoComplete: value });
     }
 
-    /** Sets auto-complete when it's checked. The pull request stands either way, so a failure is only noted. */
+    /**
+     * Sets auto-complete when it's checked, first trying to approve the pull request as its creator.
+     * The pull request stands either way, so a failure is only noted.
+     */
     async function applyAutoComplete(pullRequest: GitPullRequest, sync: boolean): Promise<string> {
         if (!autoComplete || !repository) return "";
+        let note = "";
+        progress("Approving…");
+        try {
+            await approveOwnPullRequest(client, repository, pullRequest);
+            note += " Approved it.";
+        } catch (error) {
+            note += ` Approving failed: ${error instanceof Error ? error.message : String(error)}`;
+        }
         progress("Setting auto-complete…");
         try {
             await setAutoComplete(client, repository, pullRequest, sync);
-            return " Auto-complete is set.";
+            return note + " Auto-complete is set.";
         } catch (error) {
-            return ` Setting auto-complete failed: ${error instanceof Error ? error.message : String(error)}`;
+            return note + ` Setting auto-complete failed: ${error instanceof Error ? error.message : String(error)}`;
         }
     }
 
@@ -447,7 +459,7 @@ export function App({ client }: Props) {
                     title={`Cherry-pick into ${plan.targetBranch}?`}
                     confirmLabel="Create pull request"
                     autoComplete={autoComplete}
-                    autoCompleteNote="Completes on its own once its policies pass, with the target's default merge type, and deletes its branch."
+                    autoCompleteNote="Approves it as you, then completes on its own once its policies pass, with the target's default merge type, and deletes its branch."
                     onAutoComplete={changeAutoComplete}
                     onCancel={() => setConfirming(undefined)}
                     onConfirm={() => {
@@ -473,7 +485,7 @@ export function App({ client }: Props) {
                     title={`Create a rebase PR into ${plan.targetBranch}?`}
                     confirmLabel="Create rebase PR"
                     autoComplete={autoComplete}
-                    autoCompleteNote="Completes on its own once its policies pass, as a Merge (no fast-forward) so the histories join, and deletes its branch."
+                    autoCompleteNote="Approves it as you, then completes on its own once its policies pass, as a Merge (no fast-forward) so the histories join, and deletes its branch."
                     onAutoComplete={changeAutoComplete}
                     onCancel={() => setConfirming(undefined)}
                     onConfirm={() => {

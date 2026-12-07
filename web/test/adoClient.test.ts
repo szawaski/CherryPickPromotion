@@ -64,3 +64,18 @@ describe("AdoClient retries", () => {
         expect(calls).toBe(2);
     });
 });
+
+describe("AdoClient.approvePullRequest", () => {
+    it("votes Approved as the reviewer", async () => {
+        const requests: { method?: string; url: string; body?: unknown }[] = [];
+        vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+            requests.push({ method: init.method, url, body: init.body ? JSON.parse(String(init.body)) : undefined });
+            return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+        });
+        await client.approvePullRequest("repo", 42, "user-1");
+        expect(requests).toHaveLength(1);
+        expect(requests[0].method).toBe("PUT");
+        expect(requests[0].url).toContain("/_apis/git/repositories/repo/pullrequests/42/reviewers/user-1?");
+        expect(requests[0].body).toEqual({ id: "user-1", vote: 10 });
+    });
+});

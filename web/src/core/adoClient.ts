@@ -373,6 +373,11 @@ export class AdoClient {
         return this.send("PATCH", this.gitUrl(`repositories/${repositoryId}/pullrequests/${pullRequestId}`), { autoCompleteSetBy: { id: userId }, completionOptions });
     }
 
+    /** Votes Approved as reviewerId, adding them as a reviewer if they aren't one. */
+    async approvePullRequest(repositoryId: string, pullRequestId: number, reviewerId: string): Promise<void> {
+        await this.send("PUT", this.gitUrl(`repositories/${repositoryId}/pullrequests/${pullRequestId}/reviewers/${reviewerId}`), { id: reviewerId, vote: 10 });
+    }
+
     private gitUrl(path: string, query: Query = {}): string {
         return this.apiUrl(`git/${path}`, query);
     }
